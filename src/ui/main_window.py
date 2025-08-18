@@ -9,7 +9,7 @@ import pygame
 from tkextrafont import Font
 
 from src.models.game_models import GameManager, Quest
-from src.ui.widgets import SchoolWidget, QuestTierWidget, PerkWidget, CharacterLevelWidget
+from src.ui.widgets import SchoolWidget, QuestTierWidget, PerkWidget, CharacterLevelWidget, StarWidget
 from src.config.settings import resource_path
 
 
@@ -20,6 +20,7 @@ class MainWindow:
         self.game_manager = GameManager(settings)
         self.game_manager.on_stat_updated = self.on_stat_updated
         self.game_manager.on_quest_updated = self.on_quest_updated
+        self.game_manager.on_star_awarded = self.on_star_awarded
 
         self.school_widgets: Dict[str, SchoolWidget] = {}
         self.quest_tier_widgets: Dict[str, Dict[int, QuestTierWidget]] = {}
@@ -36,15 +37,10 @@ class MainWindow:
         self.root.bind("<Escape>", lambda e: self.quit_app())
 
     def setup_fonts(self):
-        """
-        Загружает шрифты из настроек.
-        Все шрифты теперь подгружаются из файлов с помощью tkextrafont.
-        """
         sizes = self.settings.get("ui.font_sizes")
         font_configs = self.settings.get("ui.fonts")
 
         try:
-            # --- Загружаем все шрифты из файлов ---
 
             # Default font
             default_config = font_configs.get("default")
@@ -119,7 +115,6 @@ class MainWindow:
 
         except Exception as e:
             print(f"Ошибка загрузки шрифтов: {e}")
-            # Fallback к системным шрифтам Arial
             self.default_font = font.Font(family="Arial", size=sizes.get("default", 10))
             self.bold_font = font.Font(family="Arial", size=sizes.get("bold", 10), weight="bold")
             self.italic_font = font.Font(family="Arial", size=sizes.get("italic", 10), slant="italic")
@@ -160,19 +155,21 @@ class MainWindow:
     def load_assets(self):
         self.assets = {}
         images_to_load = self.settings.get("assets.images", {})
+
+        if self.settings.get("star_feature.enabled"):
+            star_configs = self.settings.get("star_feature.stars", {})
+            star_size = self.settings.get("star_feature.image_size", [60, 60])
+            for star_key, star_data in star_configs.items():
+                images_to_load[star_key] = [star_data["image"], star_size]
+
         for name, (path, size) in images_to_load.items():
             try:
                 asset_path = resource_path(path)
-                if os.path.exists(asset_path):
-                    pil_img = Image.open(asset_path).resize(tuple(size), Image.Resampling.LANCZOS)
-                    self.assets[name] = ImageTk.PhotoImage(pil_img)
-                else:
-                    print(f"Warning: Asset not found at {asset_path}.")
-                    placeholder = Image.new('RGBA', tuple(size), (0, 0, 0, 0))
-                    self.assets[name] = ImageTk.PhotoImage(placeholder)
+                pil_img = Image.open(asset_path).resize(tuple(size), Image.Resampling.LANCZOS)
+                self.assets[name] = ImageTk.PhotoImage(pil_img)
             except Exception as e:
-                messagebox.showerror("Ошибка загрузки ассетов", f"Не удалось загрузить '{path}': {e}")
-                self.assets[name] = None
+                print(f"Не удалось загрузить '{path}': {e}")
+                self.assets[name] = ImageTk.PhotoImage(Image.new('RGBA', tuple(size), (0,0,0,0)))
 
     def setup_ui(self):
         style = ttk.Style()
@@ -238,7 +235,6 @@ class MainWindow:
             ttk.Button(menu_panel, text="Сброс", command=self.debug_reset).pack(side='left', padx=5)
 
         title_text = self.settings.get("window.title", "Игра")
-        # Здесь будет использован self.title_font, который мы создали
         ttk.Label(header_frame, text=title_text, font=self.title_font,
                   style='Header.TLabel').grid(row=0, column=1)
         ttk.Label(header_frame, image=self.assets.get("cat_header"), style='Header.TLabel').grid(row=0, column=2,
@@ -253,7 +249,7 @@ class MainWindow:
         content_frame.rowconfigure(0, weight=1)
 
         left_column = ttk.Frame(content_frame, style='TFrame')
-        left_column.grid(row=0, column=0, sticky='nsew', padx=8)
+        left_column.grid(row=0, column=0, sticky='ns', padx=8)
         left_column.rowconfigure(0, weight=0)
         left_column.rowconfigure(1, weight=0)
         left_column.columnconfigure(0, weight=0)
@@ -278,12 +274,10 @@ class MainWindow:
         self.stats_canvas.configure(yscrollcommand=self.stats_scrollbar.set)
         self.stats_canvas.grid(row=0, column=0, sticky='nsew')
 
-        ttk.Label(left_column, image=self.assets.get("cats_bottom_left"), style='TLabel').grid(row=1, column=0,
-                                                                                               sticky='sw',
-                                                                                               pady=(10, 0))
+        ttk.Label(left_column, image=self.assets.get("cats_bottom_left"), style='TLabel').grid(row=1, column=0, sticky='sw', pady=(10, 0))
 
-        center_column = ttk.Frame(content_frame, style='TFrame')
-        center_column.grid(row=0, column=1, sticky='n', padx=8, pady=(10, 0))
+        center_column = ttk.Frame(content_frame, style='TFrame');
+        center_column.grid(row=0, column=1, sticky='n', padx=8, pady=(10,0))
 
         char_name = self.settings.get('game_mechanics.character_name', 'Уровень')
         self.character_level_widget = CharacterLevelWidget(center_column, self.game_manager,
@@ -308,6 +302,13 @@ class MainWindow:
         self.quests_canvas.create_window((0, 0), window=self.quests_container, anchor="nw")
         self.quests_canvas.configure(xscrollcommand=self.quests_scrollbar.set)
         self.quests_canvas.pack(side='top', fill='both', expand=True)
+
+        bottom_panel = ttk.Frame(main_container, style='TFrame')
+        bottom_panel.pack(side='bottom', fill='x', pady=(10, 5), padx=10)
+
+        self.stars_frame = ttk.Frame(main_container, style='Transparent.TFrame')
+
+        self.stars_frame.pack(side='bottom', anchor='w', pady=(15, 0), padx=15)
 
     def update_scrollbar_visibility(self):
         school_count = len(self.game_manager.schools)
@@ -361,6 +362,36 @@ class MainWindow:
 
         self.update_scrollbar_visibility()
         self.update_all_displays()
+        self.refresh_stars_display()
+
+    def refresh_stars_display(self):
+        for widget in self.stars_frame.winfo_children():
+            widget.destroy()
+
+        if not self.settings.get("star_feature.enabled"): return
+
+        awarded_star_keys = self.game_manager.awarded_stars
+        star_configs = self.settings.get("star_feature.stars", {})
+        max_stars = self.settings.get("star_feature.max_stars", 5)
+
+        for i in range(max_stars):
+            self.stars_frame.columnconfigure(i, weight=1)
+
+        font = self.default_font
+
+        for i, star_key in enumerate(awarded_star_keys):
+            if star_key in star_configs:
+                config = star_configs[star_key]
+                image = self.assets.get(star_key)
+                text = config["text"]
+                if image:
+                    star_widget = StarWidget(self.stars_frame, image, text, font, self.settings)
+                    star_widget.grid(row=0, column=i, padx=2, sticky='n')
+
+    def on_star_awarded(self, star_key: str):
+        print(f"Получена новая звезда: {star_key}!")
+        messagebox.showinfo("Новая звезда!", f"Вы получили звезду '{star_key}'!", parent=self.root)
+        self.refresh_stars_display()
 
     def update_all_displays(self):
         for widget in self.school_widgets.values(): widget.update_display()

@@ -9,9 +9,15 @@ def main():
     settings = Settings()
     root = tk.Tk()
 
-    # --- Настройки окна из settings.py ---
+    screen_width = root.winfo_screenwidth()
+    screen_height = root.winfo_screenheight()
+    # Масштабирование вкл
+    settings.scale_ui_for_resolution(screen_height)
+
     root.title(settings.get("window.title"))
+
     root.geometry(settings.get("window.geometry"))
+
     root.resizable(
         settings.get("window.resizable_w", True),
         settings.get("window.resizable_h", True)

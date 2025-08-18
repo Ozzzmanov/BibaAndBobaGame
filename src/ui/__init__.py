@@ -4,9 +4,10 @@
 """
 
 from .main_window import MainWindow
-from .widgets import SchoolWidget, QuestTierWidget
+from .widgets import SchoolWidget, QuestTierWidget, StarWidget
 
 __all__ = [
+    'StarWidget'
     'MainWindow',
     'SchoolWidget',
     'QuestTierWidget',

@@ -2,6 +2,7 @@
 import os
 import json
 import shutil
+import random
 from typing import List, Dict, Optional, Callable
 
 class Stat:
@@ -109,10 +110,77 @@ class GameManager:
         self.settings = settings
         self.schools: Dict[str, School] = {}
         self.character_level = 0
-        self.perks: Dict[int, List[str]] = {i: [] for i in range(1, 6)}
+        self.awarded_stars: List[str] = []
+        self.last_awarded_star: Optional[str] = None
         self.on_stat_updated: Optional[Callable] = None
         self.on_quest_updated: Optional[Callable] = None
+        self.on_star_awarded: Optional[Callable] = None
         self.load_game_state()
+
+    def click_quest(self, tier: int, quest_idx: int, school_name: str):
+        school = self.schools.get(school_name)
+        if not school or tier not in school.quests or quest_idx >= len(school.quests[tier]):
+            return
+
+        quest = school.quests[tier][quest_idx]
+        xp_value = self.settings.get(f"game_mechanics.tier_xp.{tier}", 10)
+
+        if quest.stat_binding and (stat := school.get_stat_by_name(quest.stat_binding)):
+            stat.add_xp(xp_value, self.settings)
+            school.update_mastery_level()
+            if self.on_stat_updated: self.on_stat_updated(stat)
+
+        self.update_character_level()
+        self.try_award_star(tier)
+
+        if self.on_quest_updated: self.on_quest_updated(tier, quest_idx, quest)
+        self.save_game_state()
+
+    def try_award_star(self, tier: int):
+        if not self.settings.get("star_feature.enabled", False): return
+        max_stars = self.settings.get("star_feature.max_stars", 5)
+        if len(self.awarded_stars) >= max_stars: return
+
+        chance = self.settings.get(f"star_feature.chance_per_tier.{tier}", 0.0)
+        if random.random() < chance:
+            all_star_keys = list(self.settings.get("star_feature.stars", {}).keys())
+            available_stars = [s for s in all_star_keys if s not in self.awarded_stars]
+
+            if self.last_awarded_star in available_stars and len(available_stars) > 1:
+                available_stars.remove(self.last_awarded_star)
+
+            if available_stars:
+                new_star = random.choice(available_stars)
+                self.awarded_stars.append(new_star)
+                self.last_awarded_star = new_star
+                if self.on_star_awarded:
+                    self.on_star_awarded(new_star)
+
+    def update_character_level(self):
+        self.character_level = min(s.mastery_level for s in self.schools.values()) if self.schools else 0
+
+    def save_game_state(self):
+        state = {
+            "schools": {n: s.to_dict() for n, s in self.schools.items()},
+            "character_level": self.character_level,
+            "awarded_stars": self.awarded_stars,
+            "last_awarded_star": self.last_awarded_star,
+        }
+        with open(self.settings.get("save_file"), "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+
+    def load_game_state(self):
+        save_file = self.settings.get("save_file")
+        if not os.path.exists(save_file): return
+        try:
+            with open(save_file, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            self.schools = {n: School.from_dict(d) for n, d in state.get("schools", {}).items()}
+            self.character_level = state.get("character_level", 0)
+            self.awarded_stars = state.get("awarded_stars", [])
+            self.last_awarded_star = state.get("last_awarded_star", None)
+        except Exception as e:
+            print(f"Ошибка загрузки игры: {e}")
 
     def add_school(self, name: str, stat_names: List[str], level_panel_name: str):
         if name not in self.schools:
@@ -124,80 +192,25 @@ class GameManager:
             self.schools[school_name].quests[tier].append(quest)
             self.save_game_state()
 
-    def click_quest(self, tier: int, quest_idx: int, school_name: str):
-        if school_name not in self.schools: return
-        school = self.schools[school_name]
-        if tier not in school.quests or quest_idx >= len(school.quests[tier]): return
-
-        quest = school.quests[tier][quest_idx]
-        xp_value = self.settings.get(f"game_mechanics.tier_xp.{tier}", 10)
-
-        if quest.stat_binding:
-            stat = school.get_stat_by_name(quest.stat_binding)
-            if stat:
-                stat.add_xp(xp_value, self.settings)
-                school.update_mastery_level()
-                if self.on_stat_updated:
-                    self.on_stat_updated(stat)
-
-        self.update_character_level()
-        if self.on_quest_updated:
-            self.on_quest_updated(tier, quest_idx, quest)
-        self.save_game_state()
-
-    def update_character_level(self):
-        if not self.schools.values():
-            self.character_level = 0
-            return
-        self.character_level = min(s.mastery_level for s in self.schools.values())
-
-    def save_game_state(self):
-        state = {
-            "schools": {n: s.to_dict() for n, s in self.schools.items()},
-            "character_level": self.character_level,
-            "perks": self.perks
-        }
-        save_file = self.settings.get("save_file", "game_state.json")
-        with open(save_file, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
-
-    def load_game_state(self):
-        save_file = self.settings.get("save_file", "game_state.json")
-        if not os.path.exists(save_file): return
-        try:
-            with open(save_file, "r", encoding="utf-8") as f:
-                state = json.load(f)
-            self.schools = {n: School.from_dict(d) for n, d in state.get("schools", {}).items()}
-            self.character_level = state.get("character_level", 0)
-            self.perks = state.get("perks", {str(i): [] for i in range(1, 6)})
-        except Exception as e:
-            print(f"Ошибка загрузки игры: {e}")
-
     def export_game_state(self, target_path: str) -> bool:
-        save_file = self.settings.get("save_file")
-        if not os.path.exists(save_file): return False
         try:
-            shutil.copy(save_file, target_path)
+            shutil.copy(self.settings.get("save_file"), target_path);
             return True
         except Exception as e:
-            print(f"Ошибка экспорта: {e}")
+            print(f"Ошибка экспорта: {e}");
             return False
 
     def import_game_state(self, source_path: str) -> bool:
-        save_file = self.settings.get("save_file")
-        if not os.path.exists(source_path): return False
         try:
-            shutil.copy(source_path, save_file)
+            shutil.copy(source_path, self.settings.get("save_file"));
             return True
         except Exception as e:
-            print(f"Ошибка импорта: {e}")
+            print(f"Ошибка импорта: {e}");
             return False
 
     def get_stat_custom_names_for_school(self, school_name: str) -> List[str]:
         return [stat.custom_name for stat in self.schools.get(school_name, School("")).stats]
 
     def reset_all(self):
-        self.schools = {}
-        self.character_level = 0
-        self.perks = {i: [] for i in range(1, 6)}
+        self.schools, self.character_level, self.awarded_stars, self.last_awarded_star = {}, 0, [], None
         self.save_game_state()
